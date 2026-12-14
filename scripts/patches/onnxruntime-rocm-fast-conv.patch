@@ -1,0 +1,390 @@
+diff --git a/onnxruntime/core/providers/rocm/nn/conv.cc b/onnxruntime/core/providers/rocm/nn/conv.cc
+index f998856..e704690 100644
+--- a/onnxruntime/core/providers/rocm/nn/conv.cc
++++ b/onnxruntime/core/providers/rocm/nn/conv.cc
+@@ -8,6 +8,9 @@
+ #include "core/providers/rocm/shared_inc/fpgeneric.h"
+ #include "core/providers/rocm/tensor/slice.h"
+ 
++#include <algorithm>
++#include <type_traits>
++
+ namespace onnxruntime {
+ namespace rocm {
+ 
+@@ -322,9 +325,96 @@ Status Conv<T, NHWC>::UpdateState(OpKernelContext* context, bool bias_expected)
+   return Status::OK();
+ }
+ 
++// MIOpen's convolution on RDNA GPUs is slow for most shapes: it has a fast
++// solver only for undilated 3x3 (Winograd), and everything else - including
++// the 7- and 11-tap and dilated kernels of PitchNet's vocoder - lands in the
++// GemmFwdRest fallback at a fraction of what the GPU can do. For 1D fp32
++// group-1 convolutions do the im2col + GEMM directly with hipBLAS instead:
++// the im2col buffer is written by a small kernel and the GEMM hits the tuned
++// rocBLAS kernels. Everything else (fp16, NHWC, groups, auto_pad, fused
++// inputs) still goes through UpdateState / MIOpen unchanged.
++template <typename T, bool NHWC>
++bool Conv<T, NHWC>::TryIm2ColGemm(OpKernelContext* context) const {
++  if constexpr (!std::is_same_v<T, float> || NHWC) {
++    return false;
++  } else {
++    const Tensor* X = context->Input<Tensor>(0);
++    const Tensor* W = context->Input<Tensor>(1);
++    if (X == nullptr || W == nullptr) return false;
++    if (X->Shape().NumDimensions() != 3 || W->Shape().NumDimensions() != 3) return false;
++    if (conv_attrs_.group != 1) return false;
++    if (conv_attrs_.auto_pad != AutoPadType::NOTSET) return false;
++    if (context->InputCount() > 3) return false;
++
++    const auto x_dims = X->Shape().GetDims();
++    const auto w_dims = W->Shape().GetDims();
++    const int64_t N = x_dims[0];
++    const int64_t C = x_dims[1];
++    const int64_t L = x_dims[2];
++    const int64_t M = w_dims[0];
++    const int64_t K = w_dims[2];
++    if (w_dims[1] != C) return false;
++
++    const int64_t stride = conv_attrs_.strides.empty() ? 1 : conv_attrs_.strides[0];
++    const int64_t dilation = conv_attrs_.dilations.empty() ? 1 : conv_attrs_.dilations[0];
++    const int64_t pad_l = conv_attrs_.pads.size() >= 2 ? conv_attrs_.pads[0] : 0;
++    const int64_t pad_r = conv_attrs_.pads.size() >= 2 ? conv_attrs_.pads[1] : 0;
++
++    const int64_t Lout = (L + pad_l + pad_r - dilation * (K - 1) - 1) / stride + 1;
++    if (Lout <= 0) return false;
++
++    Tensor* Y = context->Output(0, TensorShape({N, M, Lout}));
++    if (Y == nullptr || Y->Shape().Size() == 0) return true;
++
++    const float* x_data = X->Data<float>();
++    const float* w_data = W->Data<float>();
++    float* y_data = Y->MutableData<float>();
++    const float* b_data = context->InputCount() >= 3 ? context->Input<Tensor>(2)->Data<float>() : nullptr;
++
++    // Tile the output length so the im2col buffer stays small and cache-friendly.
++    constexpr int64_t kColTile = 4096;
++    const int64_t columns = std::min<int64_t>(Lout, kColTile);
++    auto col = GetScratchBuffer<float>(static_cast<size_t>(C * K * columns), context->GetComputeStream());
++
++    auto hipblas_handle = GetHipblasHandle(context);
++    ORT_ENFORCE(HIPBLAS_CALL(hipblasSetStream(hipblas_handle, Stream(context))).IsOK());
++    const float alpha = 1.0f;
++    const float beta = 0.0f;
++
++    for (int64_t n = 0; n < N; ++n) {
++      const float* x_batch = x_data + n * C * L;
++      float* y_batch = y_data + n * M * Lout;
++      for (int64_t l0 = 0; l0 < Lout; l0 += columns) {
++        const int64_t cols = std::min<int64_t>(columns, Lout - l0);
++        Im2Col1DFloat(Stream(context), x_batch, col.get(),
++                      static_cast<int>(C), static_cast<int>(L), static_cast<int>(K),
++                      static_cast<int>(stride), static_cast<int>(dilation), static_cast<int>(pad_l),
++                      static_cast<int>(l0), static_cast<int>(cols));
++        // Column-major: Y(l x M) = col(l x C*K) * W(C*K x M), with W stored
++        // row-major [M][C*K] (i.e. column-major [C*K][M]).
++        ORT_ENFORCE(HIPBLAS_CALL(hipblasSgemm(
++                        hipblas_handle, HIPBLAS_OP_N, HIPBLAS_OP_N,
++                        static_cast<int>(cols), static_cast<int>(M), static_cast<int>(C * K),
++                        &alpha, col.get(), static_cast<int>(cols),
++                        w_data, static_cast<int>(C * K),
++                        &beta, y_batch + l0, static_cast<int>(Lout))).IsOK());
++      }
++    }
++
++    if (b_data != nullptr) {
++      AddBiasNchwFloat(Stream(context), y_data, b_data,
++                       static_cast<int>(N), static_cast<int>(M), static_cast<int>(Lout));
++    }
++    return true;
++  }
++}
++
+ template <typename T, bool NHWC>
+ Status Conv<T, NHWC>::ComputeInternal(OpKernelContext* context) const {
+   std::lock_guard<std::mutex> lock(s_.mutex);
++  if (TryIm2ColGemm(context)) {
++    return Status::OK();
++  }
+   ORT_RETURN_IF_ERROR(UpdateState(context));
+   if (s_.Y->Shape().Size() == 0) {
+     return Status::OK();
+diff --git a/onnxruntime/core/providers/rocm/nn/conv.h b/onnxruntime/core/providers/rocm/nn/conv.h
+index e6ebb5a..be89afc 100644
+--- a/onnxruntime/core/providers/rocm/nn/conv.h
++++ b/onnxruntime/core/providers/rocm/nn/conv.h
+@@ -193,6 +193,10 @@ class Conv : public RocmKernel {
+   }
+ 
+   Status UpdateState(OpKernelContext* context, bool bias_expected = false) const;
++  // im2col + hipBLAS GEMM path for 1D fp32 convolutions that MIOpen has no
++  // fast solver for (7/11-tap and dilated kernels). Returns false to leave the
++  // node to the regular MIOpen path.
++  bool TryIm2ColGemm(OpKernelContext* context) const;
+   ConvAttributes conv_attrs_;
+   mutable MiopenConvState<miopenConvAlgoPerf_t> s_;
+   constexpr static auto kDefaultConvAlgo = miopenConvolutionFwdAlgoGEMM;
+diff --git a/onnxruntime/core/providers/rocm/nn/conv_impl.cu b/onnxruntime/core/providers/rocm/nn/conv_impl.cu
+index 98df902..905d63d 100644
+--- a/onnxruntime/core/providers/rocm/nn/conv_impl.cu
++++ b/onnxruntime/core/providers/rocm/nn/conv_impl.cu
+@@ -44,5 +44,85 @@ template void ConvBiasImpl<half, half, half>(
+     size_t bias_size,
+     size_t count);
+ 
++namespace {
++
++__global__ void Im2Col1DKernel(const float* __restrict__ x, float* __restrict__ col,
++                               int C, int L, int K, int stride, int dilation, int pad_l,
++                               int col_start, int columns) {
++  // One block row per (c, k) pair, threads walk the output positions so both
++  // the read from x and the write into col are coalesced.
++  const int lx = blockIdx.x * blockDim.x + threadIdx.x;
++  if (lx >= columns) return;
++  const int ck = blockIdx.y;
++  const int k = ck % K;
++  const int c = ck / K;
++  const int l = lx + col_start;
++  const int64_t in_l = static_cast<int64_t>(l) * stride - pad_l + static_cast<int64_t>(k) * dilation;
++  col[static_cast<int64_t>(ck) * columns + lx] =
++      (in_l >= 0 && in_l < L) ? x[static_cast<int64_t>(c) * L + in_l] : 0.0f;
++}
++
++__global__ void AddBiasNchwKernel(float* __restrict__ y, const float* __restrict__ bias,
++                                  int N, int M, int Lout) {
++  const int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
++  const int64_t total = static_cast<int64_t>(N) * M * Lout;
++  if (idx >= total) return;
++  const int m = static_cast<int>((idx / Lout) % M);
++  y[idx] += bias[m];
++}
++
++__global__ void Col2Im1DGatherKernel(const float* __restrict__ col, const float* __restrict__ bias,
++                                    float* __restrict__ y, int M, int K, int L_in, int Lout,
++                                    int stride, int dilation, int pad_l) {
++  const int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
++  const int64_t total = static_cast<int64_t>(M) * Lout;
++  if (idx >= total) return;
++  const int m = static_cast<int>(idx / Lout);
++  const int l_out = static_cast<int>(idx % Lout);
++
++  // col holds row m*K + k at col[(m*K + k) * L_in + l_in], so the loads for
++  // consecutive l_out are consecutive in memory.
++  const int64_t row_base = static_cast<int64_t>(m) * K * L_in;
++  float acc = (bias != nullptr) ? bias[m] : 0.0f;
++  for (int k = 0; k < K; ++k) {
++    const int t = l_out + pad_l - k * dilation;
++    if (t < 0) break;
++    if (t % stride != 0) continue;
++    const int l_in = t / stride;
++    if (l_in < L_in) acc += col[row_base + static_cast<int64_t>(k) * L_in + l_in];
++  }
++  y[idx] = acc;
++}
++
++}  // namespace
++
++void Col2Im1DGatherFloat(hipStream_t stream, const float* col, const float* bias, float* y,
++                         int M, int K, int L_in, int Lout, int stride, int dilation, int pad_l) {
++  const int64_t total = static_cast<int64_t>(M) * Lout;
++  if (total <= 0) return;
++  constexpr int threads = 256;
++  const int blocks = static_cast<int>((total + threads - 1) / threads);
++  Col2Im1DGatherKernel<<<blocks, threads, 0, stream>>>(col, bias, y, M, K, L_in, Lout, stride,
++                                                       dilation, pad_l);
++}
++
++void Im2Col1DFloat(hipStream_t stream, const float* x, float* col, int C, int L, int K,
++                   int stride, int dilation, int pad_l, int col_start, int columns) {
++  if (columns <= 0 || C <= 0 || K <= 0) return;
++  constexpr int threads = 256;
++  const int blocks_x = (columns + threads - 1) / threads;
++  dim3 grid(blocks_x, static_cast<unsigned int>(C * K));
++  Im2Col1DKernel<<<grid, threads, 0, stream>>>(x, col, C, L, K, stride, dilation, pad_l,
++                                               col_start, columns);
++}
++
++void AddBiasNchwFloat(hipStream_t stream, float* y, const float* bias, int N, int M, int Lout) {
++  const int64_t total = static_cast<int64_t>(N) * M * Lout;
++  if (total <= 0) return;
++  constexpr int threads = 256;
++  const int blocks = static_cast<int>((total + threads - 1) / threads);
++  AddBiasNchwKernel<<<blocks, threads, 0, stream>>>(y, bias, N, M, Lout);
++}
++
+ }  // namespace rocm
+ }  // namespace onnxruntime
+diff --git a/onnxruntime/core/providers/rocm/nn/conv_impl.h b/onnxruntime/core/providers/rocm/nn/conv_impl.h
+index befe0f4..92868f5 100644
+--- a/onnxruntime/core/providers/rocm/nn/conv_impl.h
++++ b/onnxruntime/core/providers/rocm/nn/conv_impl.h
+@@ -16,5 +16,46 @@ void ConvBiasImpl(
+     size_t bias_size,
+     size_t count);
+ 
++// im2col for 1D (NCHW) convolutions: fills col[ck][l - col_start] for the
++// output positions [col_start, col_start + columns), ck = c * K + k. Used by
++// the im2col + hipBLAS GEMM convolution path in conv.cc.
++void Im2Col1DFloat(
++    hipStream_t stream,
++    const float* x,
++    float* col,
++    int C,
++    int L,
++    int K,
++    int stride,
++    int dilation,
++    int pad_l,
++    int col_start,
++    int columns);
++
++// Gather step of the 1D transposed convolution: y[m][l_out] = bias[m] +
++// sum over k of col[m*K + k][(l_out + pad_l - k*dilation) / stride] where the
++// index is integral and in range. col comes from a GEMM with the weights.
++void Col2Im1DGatherFloat(
++    hipStream_t stream,
++    const float* col,
++    const float* bias,
++    float* y,
++    int M,
++    int K,
++    int L_in,
++    int Lout,
++    int stride,
++    int dilation,
++    int pad_l);
++
++// y[n][m][l] += bias[m] for NCHW output.
++void AddBiasNchwFloat(
++    hipStream_t stream,
++    float* y,
++    const float* bias,
++    int N,
++    int M,
++    int Lout);
++
+ }  // namespace rocm
+ }  // namespace onnxruntime
+diff --git a/onnxruntime/core/providers/rocm/nn/conv_transpose.cc b/onnxruntime/core/providers/rocm/nn/conv_transpose.cc
+index a6848e9..6c1ca90 100644
+--- a/onnxruntime/core/providers/rocm/nn/conv_transpose.cc
++++ b/onnxruntime/core/providers/rocm/nn/conv_transpose.cc
+@@ -3,6 +3,11 @@
+ 
+ #include "conv_transpose.h"
+ 
++#include "core/providers/rocm/nn/conv_impl.h"
++
++#include <algorithm>
++#include <type_traits>
++
+ namespace onnxruntime {
+ namespace rocm {
+ 
+@@ -31,8 +36,91 @@ REGISTER_KERNEL_TYPED(float)
+ // REGISTER_KERNEL_TYPED(double)
+ REGISTER_KERNEL_TYPED(MLFloat16)
+ 
++// MIOpen's transposed convolution on RDNA is slow and gets dramatically worse
++// at longer inputs (4.8 s for one upsampling layer at 1024 mel frames). A 1D
++// transposed convolution with group 1 is a GEMM of the weights against the
++// input followed by a gather over the kernel taps - both map directly onto
++// hipBLAS and a tiny kernel. Everything else keeps using MIOpen.
++template <typename T, bool NHWC>
++bool ConvTranspose<T, NHWC>::TryGemmTranspose(OpKernelContext* context) const {
++  if constexpr (!std::is_same_v<T, float> || NHWC) {
++    return false;
++  } else {
++    const Tensor* X = context->Input<Tensor>(0);
++    const Tensor* W = context->Input<Tensor>(1);
++    if (X == nullptr || W == nullptr) return false;
++    if (X->Shape().NumDimensions() != 3 || W->Shape().NumDimensions() != 3) return false;
++    if (conv_transpose_attrs_.group != 1) return false;
++    if (conv_transpose_attrs_.auto_pad != AutoPadType::NOTSET) return false;
++    if (OpKernel::Node().InputDefs().size() > 3) return false;
++    if (!conv_transpose_attrs_.output_padding.empty()) {
++      for (auto padding : conv_transpose_attrs_.output_padding)
++        if (padding != 0) return false;
++    }
++
++    const auto x_dims = X->Shape().GetDims();
++    const auto w_dims = W->Shape().GetDims();
++    const int64_t N = x_dims[0];
++    const int64_t C_in = x_dims[1];
++    const int64_t L_in = x_dims[2];
++    const int64_t M = w_dims[1];
++    const int64_t K = w_dims[2];
++    if (w_dims[0] != C_in) return false;
++
++    const int64_t stride = conv_transpose_attrs_.strides.empty() ? 1 : conv_transpose_attrs_.strides[0];
++    const int64_t dilation = conv_transpose_attrs_.dilations.empty() ? 1 : conv_transpose_attrs_.dilations[0];
++    const int64_t pad_l = conv_transpose_attrs_.pads.size() >= 2 ? conv_transpose_attrs_.pads[0] : 0;
++    const int64_t pad_r = conv_transpose_attrs_.pads.size() >= 2 ? conv_transpose_attrs_.pads[1] : 0;
++
++    const int64_t kernel_eff = dilation * (K - 1) + 1;
++    const int64_t Lout = (L_in - 1) * stride - pad_l - pad_r + kernel_eff;
++    if (Lout <= 0) return false;
++
++    Tensor* Y = context->Output(0, TensorShape({N, M, Lout}));
++    if (Y == nullptr || Y->Shape().Size() == 0) return true;
++
++    const float* x_data = X->Data<float>();
++    const float* w_data = W->Data<float>();
++    float* y_data = Y->MutableData<float>();
++    const float* b_data = context->InputCount() >= 3 ? context->Input<Tensor>(2)->Data<float>() : nullptr;
++
++    // col[m*K + k][l_in] = sum_c W[c][m][k] * X[c][l_in]
++    const int64_t rows = M * K;
++    auto col = GetScratchBuffer<float>(static_cast<size_t>(rows * L_in), context->GetComputeStream());
++
++    auto hipblas_handle = GetHipblasHandle(context);
++    ORT_ENFORCE(HIPBLAS_CALL(hipblasSetStream(hipblas_handle, Stream(context))).IsOK());
++    const float alpha = 1.0f;
++    const float beta = 0.0f;
++
++    for (int64_t n = 0; n < N; ++n) {
++      const float* x_batch = x_data + n * C_in * L_in;
++      float* y_batch = y_data + n * M * Lout;
++      // col^T (L_in x rows) = X^T (L_in x C_in) * W (C_in x rows):
++      //   A = X stored [C_in][L_in] row-major = column-major (L_in x C_in),
++      //   B = W stored [C_in][rows] row-major = column-major (C_in x rows),
++      // which leaves col in row-major [rows][L_in] - the layout the gather
++      // kernel reads with coalesced loads.
++      ORT_ENFORCE(HIPBLAS_CALL(hipblasSgemm(
++                      hipblas_handle, HIPBLAS_OP_N, HIPBLAS_OP_T,
++                      static_cast<int>(L_in), static_cast<int>(rows), static_cast<int>(C_in),
++                      &alpha, x_batch, static_cast<int>(L_in),
++                      w_data, static_cast<int>(rows),
++                      &beta, col.get(), static_cast<int>(L_in))).IsOK());
++      Col2Im1DGatherFloat(Stream(context), col.get(), b_data, y_batch,
++                          static_cast<int>(M), static_cast<int>(K), static_cast<int>(L_in),
++                          static_cast<int>(Lout), static_cast<int>(stride),
++                          static_cast<int>(dilation), static_cast<int>(pad_l));
++    }
++    return true;
++  }
++}
++
+ template <typename T, bool NHWC>
+ Status ConvTranspose<T, NHWC>::ComputeInternal(OpKernelContext* context) const {
++  if (TryGemmTranspose(context)) {
++    return Status::OK();
++  }
+   return DoConvTranspose(context, false);
+ }
+ 
+diff --git a/onnxruntime/core/providers/rocm/nn/conv_transpose.h b/onnxruntime/core/providers/rocm/nn/conv_transpose.h
+index 55a84cc..f473b92 100644
+--- a/onnxruntime/core/providers/rocm/nn/conv_transpose.h
++++ b/onnxruntime/core/providers/rocm/nn/conv_transpose.h
+@@ -22,6 +22,10 @@ class ConvTranspose : public RocmKernel {
+   Status DoConvTranspose(OpKernelContext* context, bool dynamic_padding) const;
+ 
+  private:
++  // GEMM + gather path for 1D fp32 transposed convolutions (group 1). MIOpen's
++  // transposed convolution falls off a cliff at larger lengths on RDNA.
++  bool TryGemmTranspose(OpKernelContext* context) const;
++
+   ConvTransposeAttributes conv_transpose_attrs_;
+ 
+   mutable MiopenConvState<miopenConvAlgoPerf_t> s_;

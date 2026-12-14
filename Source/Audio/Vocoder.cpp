@@ -28,12 +28,11 @@ namespace
   constexpr size_t kMaxChunkFrames = 1024;
   constexpr size_t kCoreMLFallbackChunkFrames = 512;
 
-  // ROCm: requests above 512 frames are unreliable on this MIOpen/ORT build.
-  // One 11-tap convolution at 1024 width has taken 800 ms - as long as a whole
-  // 512-frame render - and the same shape also reproduced a GPU memory fault
-  // that took the driver down. So ROCm renders in 512-frame chunks, which also
-  // keeps the frame buckets below at {128, 256, 512}.
-  constexpr size_t kRocmMaxChunkFrames = 512;
+  // ROCm: with the im2col + hipBLAS convolution path (see
+  // docs/rocm-linux.md) larger requests scale better - 0.20 ms/frame at 2048
+  // frames against 0.28 at 1024 - so ROCm renders in 2048-frame chunks and
+  // needs fewer chunk joins.
+  constexpr size_t kRocmMaxChunkFrames = 2048;
 
   size_t maxChunkFramesFor(const juce::String &executionDevice)
   {
@@ -47,7 +46,7 @@ namespace
   // number of frames (#40), so a request is padded up to the next of these
   // lengths - only a handful of shapes are ever built - and the output is
   // trimmed back.
-  constexpr size_t kGpuFrameBuckets[] = {128, 256, 512, kMaxChunkFrames};
+  constexpr size_t kGpuFrameBuckets[] = {128, 256, 512, kMaxChunkFrames, kRocmMaxChunkFrames};
 
   size_t gpuBucketFrames(size_t numFrames, size_t maxBucket)
   {

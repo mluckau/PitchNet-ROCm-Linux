@@ -170,6 +170,16 @@ p.write_text(t)
 PY
 fi
 
+# --- patch 5: im2col + hipBLAS convolution / transposed convolution --------
+# MIOpen's ROCm kernels are slow on RDNA GPUs for everything except undilated
+# 3x3 (Winograd), and its transposed convolution also has a cliff at longer
+# inputs. The patch routes 1D fp32 group-1 Conv and ConvTranspose through
+# im2col/GEMM + hipBLAS instead (see docs/rocm-linux.md).
+if ! grep -q "TryIm2ColGemm" "${SRC}/onnxruntime/core/providers/rocm/nn/conv.cc"; then
+    echo "==> applying scripts/patches/onnxruntime-rocm-fast-conv.patch"
+    git -C "${SRC}" apply "${repo_dir}/scripts/patches/onnxruntime-rocm-fast-conv.patch"
+fi
+
 # --- build -----------------------------------------------------------------
 echo "==> configuring (${JOBS} jobs, HIP archs: ${HIP_ARCHS})"
 ./build.sh \

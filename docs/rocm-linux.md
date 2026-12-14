@@ -87,60 +87,76 @@ there either (82 ms vs 13 ms for that first chain; the whole encoder 148 ms vs
 
 ## Performance tuning
 
-MIOpen 3.5.1 ships no performance-database entries for `gfx1200`/`gfx1201`, so
-its default solver search picks the `GemmFwdRest`/`GemmFwd1x1` fallbacks
-(im2col + GEMM) for every convolution, while a Winograd solver that reaches
-7,2 TFLOP/s on this GPU is available. `OnnxRuntime::prepareMiopenAutoTuning()`
-sets `MIOPEN_FIND_MODE=2` before the first session, which makes MIOpen
-benchmark the applicable solvers once per shape and keep the winner for the
-session. An existing `MIOPEN_FIND_MODE` in the environment wins, so it can
-still be overridden by hand.
+### Why MIOpen is not enough on RDNA
 
-The vocoder also pads its request to one of four frame counts
-(`kGpuFrameBuckets`) on GPU providers, so a session only ever benchmarks those
-four shapes - on DirectML for the same reason (shader compilation).
+MIOpen 3.5.1 on `gfx1201` only has a fast solver for undilated 3x3
+convolutions (Winograd, 7-12 TFLOP/s). Everything else - PitchNet's vocoder
+uses 7- and 11-tap convolutions, dilated up to factor 5 - and all transposed
+convolutions fall back to im2col + GEMM solvers that run at a few percent of
+what the GPU can do. The 7- and 11-tap kernels are 86% of the vocoder's FLOPs,
+so that is where the time goes.
 
-On ROCm the vocoder renders in 512-frame chunks (`kRocmMaxChunkFrames`), so the
-shapes it ever benchmarks are only {128, 256, 512}. 1024-frame requests are
-avoided: on this MIOpen/ORT build they are unreliable. Across runs, MIOpen's
-per-shape solver benchmark either picked a fallback that made a single 11-tap
-convolution take 800 ms - as long as a whole 512-frame render - or the process
-died with a GPU memory fault and a driver reset. 512-frame requests reproduced
-neither in dozens of runs.
+`scripts/patches/onnxruntime-rocm-fast-conv.patch` replaces those paths in the
+ROCm execution provider for the 1D fp32 group-1 case:
+
+* `Conv`: an `Im2Col1DFloat` kernel writes the im2col tile (with crop, stride,
+  dilation) and `hipblasSgemm` multiplies it with the weights. Output length is
+  tiled in blocks of 4096 so the im2col buffer stays small and cache-friendly.
+  A tiny kernel adds the bias.
+* `ConvTranspose`: one `hipblasSgemm` with the weights produces the per-tap
+  contributions, `Col2Im1DGatherFloat` sums them into the output.
+
+Everything else (fp16, NHWC, groups, auto_pad, fused inputs without bias) still
+goes through MIOpen unchanged. MIOpen remains in use for GAME in non-ROCm
+builds and for debugging; the vocoder does not touch it any more, so
+`OnnxRuntime::prepareMiopenAutoTuning()` (`MIOPEN_FIND_MODE=2`) no longer has
+any effect on vocoder timings either.
+
+The vocoder pads its request to one of five frame counts (`kGpuFrameBuckets`
+{128, 256, 512, 1024, 2048}) on GPU providers so only those shapes are ever
+seen; on DirectML for the same reason (shader compilation), where the last two
+are unreachable because chunks stop at 1024. ROCm uses 2048-frame chunks
+(`kRocmMaxChunkFrames`), the request size with the best per-frame cost, so long
+edits need fewer chunk joins.
 
 ### Measured performance (RX 9070 XT, ROCm 7.2.4)
 
-Vocoder, `RelWithDebInfo` build, MIOpen kernel cache warm, best of several runs,
-`MIOPEN_FIND_MODE=2`:
+Vocoder, `RelWithDebInfo` build, best of several runs after the first one:
 
-| Render | CPU (Ryzen 9 5900X) | ROCm |
-| --- | --- | --- |
-| 512 frames (~6 s audio), one request | 677 ms | **~130 ms (5x)** |
-| 1024 frames - CPU one 1024-frame chunk, ROCm two 512-frame chunks | 1398 ms | ~260 ms |
-| 2048 frames - CPU two chunks, ROCm four chunks | 2796 ms | ~520 ms |
+| Render | CPU (Ryzen 9 5900X) | ROCm | Speedup |
+| --- | --- | --- | --- |
+| 512 frames (~6 s audio) | 637 ms | 155 ms | 4.1x |
+| 1024 frames | 1348 ms | 288 ms | 4.7x |
+| 2048 frames | 2815 ms | 412 ms | 6.8x |
+| 4096 frames | 5778 ms | 742 ms | 7.8x |
 
-The ROCm times for 1024/2048 frames are the measured 512-frame chunk time times
-the number of chunks the app renders. One 1024-frame request in a single piece
-measured 282 ms on a good run - no faster than two chunks - and was not
-reproducible; see above.
+Max deviation from the CPU output: 2.5e-6 (512 frames) to 6.7e-6 (4096
+frames) over the whole render - floating-point summation order only.
 
-Max deviation from the CPU output over the whole 512-frame render: 2.6e-6.
+Before the fast-conv patch the numbers were 936 ms (512 frames) and 1200 ms
+(1024 frames) after MIOpen's immediate-mode solver search, and up to 2768 ms
+without it (MIOpen picked its GemmFwd fallback). The transposed convolutions
+alone took 4.8 s for the first upsampling layer at 1024 frames; they now take
+about 1.7 ms each.
 
-The first render after a cold `~/.cache/miopen` additionally compiles kernels
-and benchmarks the solvers: ~1.5 s for the first vocoder bucket, more for
-unseen shapes. That is a one-off per process and per shape, not per edit.
+First-run cost in a fresh process: 0.2 s (512 frames) to 0.7 s (2048 frames),
+used for hipBLAS kernel selection and the small MIOpen pieces; there is no
+solver benchmark any more.
+
+### Earlier experiments (kept for the record)
+
+* fp16 model: 933 ms vs 921 ms at 512 frames before the fast-conv patch - no
+  gain, not adopted.
+* `miopen_conv_exhaustive_search` / larger chunks / Composable Kernel: no gain.
+* The MIOpen benchmark runs are not persisted on disk; a fresh process pays
+  them again.
 
 ## Caveats
 
-* The solver benchmark is per process - MIOpen does not persist the find
-  results here - so a fresh launch pays it again on the first render.
 * SwiftF0 (the default pitch detector) is a ~135 KB CPU model and stays on the
   CPU by design.
 * GAME on the CPU means GPU-offloaded note segmentation is not available; see
   above for the numbers that made that decision.
-* ROCm requests above 512 frames are avoided (see above): MIOpen either picks
-  a path that is several times slower or the GPU faults. The cap lives in
-  `Vocoder::inferOnnxLocked` as `kRocmMaxChunkFrames`.
 * ROCm's HIP SDK is needed at runtime (`rocm-hip-sdk` on Arch/Manjaro).
 * The Arch/Manjaro package `onnxruntime-rocm` must **not** be installed for the
   build; it has no ROCm provider. `USE_ROCM` uses
@@ -157,6 +173,7 @@ unseen shapes. That is a one-off per process and per shape, not per edit.
 | `onnxruntime/core/providers/rocm/cu_inc/common.cuh` | `GPU_WARP_SIZE = 64` instead of `warpSize` | clang 22: `warpSize` is no longer a constant expression |
 | `onnxruntime/core/optimizer/transpose_optimization/optimizer_api.h` | `#include <cstdint>` | GCC 13+ libstdc++ no longer includes it transitively |
 | hipified `longformer_attention_*.cu` (build dir) | `hipblasGemmStridedBatchedEx_v2` → `hipblasGemmStridedBatchedEx` | ROCm 7 removed the `_v2` names; the plain name has that signature now |
+| `onnxruntime/core/providers/rocm/nn/conv.cc`, `conv.h`, `conv_impl.cu`, `conv_impl.h`, `conv_transpose.cc`, `conv_transpose.h` (`scripts/patches/onnxruntime-rocm-fast-conv.patch`) | im2col + hipBLAS GEMM path for 1D fp32 group-1 Conv and ConvTranspose | MIOpen is slow for everything but undilated 3x3 on RDNA, and its ConvTranspose has a cliff at longer inputs |
 
 Plus two build settings: `onnxruntime_USE_COMPOSABLE_KERNEL=OFF` (its kernel
 set targets `gfx940`, which ROCm 7.2 no longer knows, and none of it is used by
