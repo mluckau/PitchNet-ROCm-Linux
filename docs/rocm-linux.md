@@ -100,15 +100,29 @@ The vocoder also pads its request to one of four frame counts
 (`kGpuFrameBuckets`) on GPU providers, so a session only ever benchmarks those
 four shapes - on DirectML for the same reason (shader compilation).
 
+On ROCm the vocoder renders in 512-frame chunks (`kRocmMaxChunkFrames`), so the
+shapes it ever benchmarks are only {128, 256, 512}. 1024-frame requests are
+avoided: on this MIOpen/ORT build they are unreliable. Across runs, MIOpen's
+per-shape solver benchmark either picked a fallback that made a single 11-tap
+convolution take 800 ms - as long as a whole 512-frame render - or the process
+died with a GPU memory fault and a driver reset. 512-frame requests reproduced
+neither in dozens of runs.
+
 ### Measured performance (RX 9070 XT, ROCm 7.2.4)
 
-Vocoder, `RelWithDebInfo` build, MIOpen kernel cache warm, best of several runs:
+Vocoder, `RelWithDebInfo` build, MIOpen kernel cache warm, best of several runs,
+`MIOPEN_FIND_MODE=2`:
 
-| Request | CPU (Ryzen 9 5900X) | ROCm, default search | ROCm, `MIOPEN_FIND_MODE=2` |
-| --- | --- | --- | --- |
-| 512 frames (~6 s audio) | 671 ms | 936 ms (0.7x) | **226 ms (3.0x)** |
-| 1024 frames | 1425 ms | - | 1191 ms (1.2x) |
-| 2048 frames | 2914 ms | 5211 ms (0.6x) | 2364 ms (1.2x) |
+| Render | CPU (Ryzen 9 5900X) | ROCm |
+| --- | --- | --- |
+| 512 frames (~6 s audio), one request | 677 ms | **~130 ms (5x)** |
+| 1024 frames - CPU one 1024-frame chunk, ROCm two 512-frame chunks | 1398 ms | ~260 ms |
+| 2048 frames - CPU two chunks, ROCm four chunks | 2796 ms | ~520 ms |
+
+The ROCm times for 1024/2048 frames are the measured 512-frame chunk time times
+the number of chunks the app renders. One 1024-frame request in a single piece
+measured 282 ms on a good run - no faster than two chunks - and was not
+reproducible; see above.
 
 Max deviation from the CPU output over the whole 512-frame render: 2.6e-6.
 
@@ -124,6 +138,9 @@ unseen shapes. That is a one-off per process and per shape, not per edit.
   CPU by design.
 * GAME on the CPU means GPU-offloaded note segmentation is not available; see
   above for the numbers that made that decision.
+* ROCm requests above 512 frames are avoided (see above): MIOpen either picks
+  a path that is several times slower or the GPU faults. The cap lives in
+  `Vocoder::inferOnnxLocked` as `kRocmMaxChunkFrames`.
 * ROCm's HIP SDK is needed at runtime (`rocm-hip-sdk` on Arch/Manjaro).
 * The Arch/Manjaro package `onnxruntime-rocm` must **not** be installed for the
   build; it has no ROCm provider. `USE_ROCM` uses

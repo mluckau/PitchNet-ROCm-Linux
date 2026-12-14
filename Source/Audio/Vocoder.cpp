@@ -28,6 +28,18 @@ namespace
   constexpr size_t kMaxChunkFrames = 1024;
   constexpr size_t kCoreMLFallbackChunkFrames = 512;
 
+  // ROCm: requests above 512 frames are unreliable on this MIOpen/ORT build.
+  // One 11-tap convolution at 1024 width has taken 800 ms - as long as a whole
+  // 512-frame render - and the same shape also reproduced a GPU memory fault
+  // that took the driver down. So ROCm renders in 512-frame chunks, which also
+  // keeps the frame buckets below at {128, 256, 512}.
+  constexpr size_t kRocmMaxChunkFrames = 512;
+
+  size_t maxChunkFramesFor(const juce::String &executionDevice)
+  {
+    return executionDevice == "ROCM" ? kRocmMaxChunkFrames : kMaxChunkFrames;
+  }
+
   // GPU providers cost something per input shape the first time they see it:
   // DirectML compiles its shaders for each shape (0.2-1.4 s a time), and MIOpen
   // benchmarks its convolution solvers per shape (see
@@ -37,11 +49,14 @@ namespace
   // trimmed back.
   constexpr size_t kGpuFrameBuckets[] = {128, 256, 512, kMaxChunkFrames};
 
-  size_t gpuBucketFrames(size_t numFrames)
+  size_t gpuBucketFrames(size_t numFrames, size_t maxBucket)
   {
     for (const auto bucket : kGpuFrameBuckets)
-      if (numFrames <= bucket)
-        return bucket;
+    {
+      const auto size = std::min(bucket, maxBucket);
+      if (numFrames <= size)
+        return size;
+    }
     return numFrames;
   }
 
@@ -677,12 +692,15 @@ Vocoder::inferOnnxLocked(const std::vector<std::vector<float>> &mel,
   const bool verboseInferLog = isVerboseInferLogEnabled();
   const auto startTotal = std::chrono::high_resolution_clock::now();
 
+  // ROCm renders in smaller chunks than the rest, see kRocmMaxChunkFrames.
+  const size_t maxChunkFrames = maxChunkFramesFor(executionDevice);
+
   try
   {
     // -----------------------------------------------------------
     // Short input: single-pass inference (no chunking overhead)
     // -----------------------------------------------------------
-    if (numFrames <= kMaxChunkFrames)
+    if (numFrames <= maxChunkFrames)
     {
       auto result = inferChunkLocked(mel, f0, numFrames);
       if (result.empty())
@@ -715,7 +733,7 @@ Vocoder::inferOnnxLocked(const std::vector<std::vector<float>> &mel,
             std::to_string(samples) + " samples");
     };
     auto waveform = vocoderchunk::renderChunked(
-        numFrames, kMaxChunkFrames, hopSize, sampleRate, f0, voiced,
+        numFrames, maxChunkFrames, hopSize, sampleRate, f0, voiced,
         vocoderchunk::melEnergy(mel, numFrames),
         [&](size_t start, size_t end) {
           std::vector<std::vector<float>> chunkMel(
@@ -738,7 +756,7 @@ Vocoder::inferOnnxLocked(const std::vector<std::vector<float>> &mel,
 
     log("Chunked inference: " + std::to_string(numFrames) + " frames -> " +
         std::to_string(numChunks) + " chunks (max " +
-        std::to_string(kMaxChunkFrames) + " frames)");
+        std::to_string(maxChunkFrames) + " frames)");
 
     for (auto &s : waveform)
       s = std::clamp(s, -1.0f, 1.0f);
@@ -781,9 +799,10 @@ Vocoder::inferChunkLocked(const std::vector<std::vector<float>> &mel,
   // repeats the last frame rather than going silent, so the frames that are
   // kept see the sound carrying on, as at any other chunk boundary; the
   // padded audio is cut off below.
-  const size_t modelFrames = usesFrameBuckets(executionDevice)
-                                 ? gpuBucketFrames(numFrames)
-                                 : numFrames;
+  const size_t modelFrames =
+      usesFrameBuckets(executionDevice)
+          ? gpuBucketFrames(numFrames, maxChunkFramesFor(executionDevice))
+          : numFrames;
 
   // Prepare mel input: [batch=1, num_mels, frames]
   melShapeScratch[0] = 1;
