@@ -46,6 +46,8 @@ DirectML (Windows) or CoreML (macOS).
   [`docs/rocm-linux.md`](docs/rocm-linux.md) covers prerequisites, what runs
   where, performance and troubleshooting.
 
+![PitchNet vocoder: CPU vs ROCm GPU render times](docs/rocm-performance.png)
+
 Quick start (Manjaro/Arch: `rocm-hip-sdk python-numpy python-packaging cmake
 ninja git alsa-lib jack freetype2 fontconfig libx11 mesa`):
 

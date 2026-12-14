@@ -226,7 +226,11 @@ edits need fewer chunk joins.
 
 ### Measured performance (RX 9070 XT, ROCm 7.2.4)
 
-Vocoder, `RelWithDebInfo` build, best of several runs after the first one:
+![PitchNet vocoder: CPU vs ROCm GPU render times](rocm-performance.png)
+
+Vocoder, `RelWithDebInfo` build, best of several runs after the first one
+(regenerate the plot with `python3 tools/rocm-check/plot-benchmark.py`, needs
+matplotlib):
 
 | Render | CPU (Ryzen 9 5900X) | ROCm | Speedup |
 | --- | --- | --- | --- |
