@@ -7,7 +7,7 @@
 
 ## What this fork adds: ROCm / AMD GPU support on Linux
 
-This fork (`mluckau/PitchNet`, forked from
+This fork (`mluckau/PitchNet-ROCm-Linux`, forked from
 [SessionLoops/PitchNet](https://github.com/SessionLoops/PitchNet)) runs the AI
 Resynthesis vocoder on an AMD Radeon GPU through **ROCm/HIP** instead of the
 CPU. Upstream PitchNet only accelerates inference through CUDA (Linux),
