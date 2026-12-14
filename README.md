@@ -7,6 +7,15 @@
 
 ## What this fork adds: ROCm / AMD GPU support on Linux
 
+> **Status: very early experimental build.** The ROCm support is new, has only
+> been tested on a single GPU (RX 9070 XT, Manjaro, ROCm 7.2.4) and may crash,
+> produce wrong audio or fail to build on other systems. Do not rely on it for
+> important work; keep backups of projects and audio. **Please report bugs and
+> problems** at <https://github.com/mluckau/PitchNet-ROCm-Linux/issues> - a
+> description of what you did, your GPU (`rocminfo`), your ROCm and distribution
+> versions, the output of `scripts/rocm-check.sh` and the logs in
+> `~/.config/PitchNet/logs/` help a lot.
+
 This fork (`mluckau/PitchNet-ROCm-Linux`, forked from
 [SessionLoops/PitchNet](https://github.com/SessionLoops/PitchNet)) runs the AI
 Resynthesis vocoder on an AMD Radeon GPU through **ROCm/HIP** instead of the

@@ -1,5 +1,12 @@
 # ROCm (AMD GPU) support on Linux
 
+> **Status: very early experimental build.** Tested on one GPU (RX 9070 XT,
+> Manjaro, ROCm 7.2.4) only; crashes, wrong output or build failures on other
+> systems are possible. Please report bugs at
+> <https://github.com/mluckau/PitchNet-ROCm-Linux/issues> with what you did,
+> `rocminfo`, ROCm/distribution versions, the output of `scripts/rocm-check.sh`
+> and the logs from `~/.config/PitchNet/logs/`.
+
 This fork adds a ROCm/HIP execution provider for ONNX Runtime so PitchNet's
 neural pitch detection and AI Resynthesis vocoder can run on an AMD Radeon GPU
 on Linux. Built and tested on:
