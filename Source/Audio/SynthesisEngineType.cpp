@@ -127,7 +127,13 @@ const WindowsGpuCapabilities &getWindowsGpuCapabilities()
 
 SynthesisEngineType defaultSynthesisEngineType()
 {
-#if JUCE_LINUX
+#if JUCE_LINUX && defined(USE_ROCM)
+  // A ROCm build is what an AMD GPU user runs, and with MIOpen's solvers tuned
+  // (see OnnxRuntime::prepareMiopenAutoTuning) the vocoder beats the CPU here -
+  // unlike the plain Linux build, which has no GPU provider at all. The engine
+  // stays switchable in the UI.
+  return SynthesisEngineType::Vocoder;
+#elif JUCE_LINUX
   return SynthesisEngineType::Psola;
 #elif defined(_WIN32)
   return getWindowsGpuCapabilities().vocoderCapable

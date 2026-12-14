@@ -3,6 +3,9 @@
 #ifdef HAVE_ONNXRUNTIME
 #include <onnxruntime_cxx_api.h>
 
+#include <cstdlib>
+#include <mutex>
+
 #if JUCE_MAC
 #include <mutex>
 #include <dlfcn.h>
@@ -56,8 +59,21 @@ const OrtApiBase *getApiBase()
 #endif
 } // namespace
 
+void prepareMiopenAutoTuning()
+{
+#if JUCE_LINUX
+  static std::once_flag tuningFlag;
+  std::call_once(tuningFlag, [] {
+    if (::getenv("MIOPEN_FIND_MODE") == nullptr)
+      ::setenv("MIOPEN_FIND_MODE", "2", 0); // 2 = immediate: benchmark solvers
+  });
+#endif
+}
+
 bool initialise(juce::String *errorMessage)
 {
+  prepareMiopenAutoTuning();
+
 #if JUCE_MAC
   std::call_once(initialisationFlag, [] {
     const auto *apiBase = getApiBase();

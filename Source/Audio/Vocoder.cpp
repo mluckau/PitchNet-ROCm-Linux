@@ -28,18 +28,26 @@ namespace
   constexpr size_t kMaxChunkFrames = 1024;
   constexpr size_t kCoreMLFallbackChunkFrames = 512;
 
-  // DirectML compiles its shaders for each input shape it sees, at 0.2-1.4 s
-  // a time, and every edit renders a different number of frames (#40). On
-  // DirectML a request is padded up to the next of these lengths so only a
-  // handful of shapes are ever compiled; the output is trimmed back.
-  constexpr size_t kDirectMLFrameBuckets[] = {128, 256, 512, kMaxChunkFrames};
+  // GPU providers cost something per input shape the first time they see it:
+  // DirectML compiles its shaders for each shape (0.2-1.4 s a time), and MIOpen
+  // benchmarks its convolution solvers per shape (see
+  // OnnxRuntime::prepareMiopenAutoTuning). Every edit renders a different
+  // number of frames (#40), so a request is padded up to the next of these
+  // lengths - only a handful of shapes are ever built - and the output is
+  // trimmed back.
+  constexpr size_t kGpuFrameBuckets[] = {128, 256, 512, kMaxChunkFrames};
 
-  size_t directMLBucketFrames(size_t numFrames)
+  size_t gpuBucketFrames(size_t numFrames)
   {
-    for (const auto bucket : kDirectMLFrameBuckets)
+    for (const auto bucket : kGpuFrameBuckets)
       if (numFrames <= bucket)
         return bucket;
     return numFrames;
+  }
+
+  bool usesFrameBuckets(const juce::String &executionDevice)
+  {
+    return executionDevice == "DirectML" || executionDevice == "ROCM";
   }
 
   bool isVerboseInferLogEnabled()
@@ -769,12 +777,12 @@ Vocoder::inferChunkLocked(const std::vector<std::vector<float>> &mel,
   if (numFrames == 0)
     return {};
 
-  // On DirectML, run at a fixed length (see kDirectMLFrameBuckets). The pad
+  // On a GPU provider, run at a fixed length (see kGpuFrameBuckets). The pad
   // repeats the last frame rather than going silent, so the frames that are
   // kept see the sound carrying on, as at any other chunk boundary; the
   // padded audio is cut off below.
-  const size_t modelFrames = executionDevice == "DirectML"
-                                 ? directMLBucketFrames(numFrames)
+  const size_t modelFrames = usesFrameBuckets(executionDevice)
+                                 ? gpuBucketFrames(numFrames)
                                  : numFrames;
 
   // Prepare mel input: [batch=1, num_mels, frames]

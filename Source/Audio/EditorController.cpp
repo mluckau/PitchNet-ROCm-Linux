@@ -290,6 +290,28 @@ void EditorController::reloadInferenceModels(bool async)
     if (!self || self->shuttingDown.load())
       return;
 
+    // The ROCm provider computes wrong results for GAME's encoder: its first
+    // STFT chain already diverges from the CPU (max |diff| 0.3 on a log-mel
+    // spectrogram) and the segmentation turns one sustained note into dozens.
+    // The GPU is not faster there either (82 ms vs 13 ms for that part), so the
+    // note segmentation and the pitch detectors stay on the CPU in ROCm builds;
+    // only the vocoder runs on the GPU, where it is correct and ~2.3x faster.
+    // See docs/rocm-linux.md.
+    const auto detectorProvider = provider == GPUProvider::ROCM
+                                      ? GPUProvider::CPU
+                                      : provider;
+    const auto detectorProviderName = [](GPUProvider p) -> const char *
+    {
+      switch (p)
+      {
+      case GPUProvider::CUDA: return "CUDA";
+      case GPUProvider::DirectML: return "DirectML";
+      case GPUProvider::CoreML: return "CoreML";
+      case GPUProvider::ROCM: return "ROCM";
+      default: return "CPU";
+      }
+    }(detectorProvider);
+
     // SwiftF0 is a ~135 KB CPU model that loads in milliseconds; load it
     // inline before the GPU models.
     if (models->swiftF0 && !models->swiftF0->isLoaded())
@@ -333,10 +355,10 @@ void EditorController::reloadInferenceModels(bool async)
       {
         if (self->shuttingDown.load())
           return;
-        LOG("EditorController: loading FCPE model (device " + device +
+        LOG("EditorController: loading FCPE model (device " + juce::String(detectorProviderName) +
             ", id " + juce::String(resolvedDeviceId) + ")...");
         if (models->fcpe->loadModel(fcpePath, melPath, centPath,
-                                     provider, resolvedDeviceId))
+                                     detectorProvider, resolvedDeviceId))
           LOG("FCPE pitch detector loaded successfully");
         else
           LOG("Failed to load FCPE model");
@@ -351,9 +373,9 @@ void EditorController::reloadInferenceModels(bool async)
       {
         if (self->shuttingDown.load())
           return;
-        LOG("EditorController: loading RMVPE model (device " + device +
+        LOG("EditorController: loading RMVPE model (device " + juce::String(detectorProviderName) +
             ", id " + juce::String(resolvedDeviceId) + ")...");
-        if (models->rmvpe->loadModel(rmvpePath, provider,
+        if (models->rmvpe->loadModel(rmvpePath, detectorProvider,
                                       resolvedDeviceId))
           LOG("RMVPE pitch detector loaded successfully");
         else
@@ -370,9 +392,9 @@ void EditorController::reloadInferenceModels(bool async)
         if (self->shuttingDown.load())
           return;
         LOG("EditorController: loading GAME models from " +
-            gamePath.getFullPathName() + " (device " + device + ", id " +
+            gamePath.getFullPathName() + " (device " + juce::String(detectorProviderName) + ", id " +
             juce::String(resolvedDeviceId) + ")...");
-        if (models->game->loadModels(gamePath, provider,
+        if (models->game->loadModels(gamePath, detectorProvider,
                                       resolvedDeviceId))
           LOG("GAME detector loaded successfully, isLoaded=" +
               juce::String(models->game->isLoaded() ? "true" :
@@ -408,10 +430,10 @@ void EditorController::reloadInferenceModels(bool async)
                                {
         if (self->shuttingDown.load())
           return;
-        LOG("EditorController: loading FCPE model (device " + device +
+        LOG("EditorController: loading FCPE model (device " + juce::String(detectorProviderName) +
             ", id " + juce::String(resolvedDeviceId) + ")...");
         if (models->fcpe->loadModel(fcpePath, melPath, centPath,
-                                     provider, resolvedDeviceId)) {
+                                     detectorProvider, resolvedDeviceId)) {
           LOG("FCPE pitch detector loaded successfully");
         } else {
           LOG("Failed to load FCPE model");
@@ -429,9 +451,9 @@ void EditorController::reloadInferenceModels(bool async)
                                 {
         if (self->shuttingDown.load())
           return;
-        LOG("EditorController: loading RMVPE model (device " + device +
+        LOG("EditorController: loading RMVPE model (device " + juce::String(detectorProviderName) +
             ", id " + juce::String(resolvedDeviceId) + ")...");
-        if (models->rmvpe->loadModel(rmvpePath, provider,
+        if (models->rmvpe->loadModel(rmvpePath, detectorProvider,
                                       resolvedDeviceId)) {
           LOG("RMVPE pitch detector loaded successfully");
         } else {
@@ -451,8 +473,8 @@ void EditorController::reloadInferenceModels(bool async)
         if (self->shuttingDown.load())
           return;
         LOG("EditorController: loading GAME models from " + gamePath.getFullPathName() +
-            " (device " + device + ", id " + juce::String(resolvedDeviceId) + ")...");
-        if (models->game->loadModels(gamePath, provider,
+            " (device " + juce::String(detectorProviderName) + ", id " + juce::String(resolvedDeviceId) + ")...");
+        if (models->game->loadModels(gamePath, detectorProvider,
                                       resolvedDeviceId)) {
           LOG("GAME detector loaded successfully, isLoaded=" +
               juce::String(models->game->isLoaded() ? "true" : "false"));
