@@ -29,6 +29,9 @@ DirectML (Windows) or CoreML (macOS).
   faster anyway. Only the vocoder runs on the GPU.
 * Defaults: device **ROCm**, engine **AI Resynthesis**; settings and the VST3
   installer are included.
+* Tested on a Radeon RX 9070 XT; the build picks the architecture of the
+  installed GPU from `rocminfo`, so other ROCm-supported AMD cards (RDNA 2/3/4,
+  CDNA) should work as well - `scripts/rocm-check.sh` tells.
 * `scripts/build-rocm.sh` builds everything in one go,
   `scripts/rocm-check.sh` verifies the GPU provider against the CPU, and
   [`docs/rocm-linux.md`](docs/rocm-linux.md) covers prerequisites, what runs

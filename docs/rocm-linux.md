@@ -99,6 +99,34 @@ git remote add origin git@github.com:<you>/PitchNet.git
 git push -u origin master
 ```
 
+## Supported GPUs
+
+Tested on a Radeon RX 9070 XT (`gfx1201`) with ROCm 7.2.4. Other AMD cards should
+work with any ROCm version that supports them:
+
+* RDNA 4: `gfx1200`/`gfx1201` (RX 9060/9070 series)
+* RDNA 3: `gfx1100`/`gfx1101`/`gfx1102` (RX 7600/7700/7800/7900 series)
+* RDNA 2: `gfx1030` and siblings (RX 6600-6900)
+* CDNA: `gfx90a`/`gfx942` (Instinct MI200/MI300) - MIOpen is already well
+  tuned there, so the fast-conv patch helps less but stays correct.
+
+Nothing in this fork is specific to `gfx1201`: the PitchNet changes and the
+im2col + hipBLAS patch are generic HIP/hipBLAS code without per-architecture
+branches. The only architecture-specific part is the local ONNX Runtime build,
+and `scripts/build-onnxruntime-rocm.sh` takes the architecture(s) from
+`rocminfo` automatically (`HIP_ARCHS=gfx1100` etc. overrides it).
+
+Cards that do not appear in `rocminfo` (not supported by the installed ROCm,
+for instance RDNA 1 / `gfx9` on ROCm 7) are not covered; the usual community
+workaround is `HSA_OVERRIDE_GFX_VERSION` matching a supported architecture,
+which is untested here.
+
+The performance figures below are from the RX 9070 XT. On other cards run
+`scripts/rocm-check.sh` - it prints the speedup and output agreement for the
+card at hand and exits non-zero if the provider cannot run the model.
+
+GAME note segmentation stays on the CPU on every GPU (see "What runs where").
+
 ## Why ONNX Runtime is built from source
 
 * ONNX Runtime 1.23 removed the ROCm execution provider; **1.22.0 is the last

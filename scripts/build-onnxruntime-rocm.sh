@@ -61,8 +61,11 @@ if [ -z "${CMAKE_BIN:-}" ]; then
 fi
 
 if [ -z "${HIP_ARCHS:-}" ]; then
-    HIP_ARCHS=$(rocminfo 2>/dev/null | grep -o 'gfx[0-9a-z]*' | sort -u | paste -sd';' - || true)
-    [ -n "${HIP_ARCHS}" ] || die "no AMD GPU reported by rocminfo (set HIP_ARCHS, e.g. gfx1201)"
+    # Only the concrete architectures from the "Name: gfx..." lines; rocminfo
+    # also prints ISA strings like "amdgcn-amd-amdhsa--gfx1201" and
+    # "amdgcn-amd-amdhsa--gfx12-generic", and clang rejects "gfx12".
+    HIP_ARCHS=$(rocminfo 2>/dev/null | sed -n 's/^[[:space:]]*Name:[[:space:]]*\(gfx[0-9a-z]*\)[[:space:]]*$/\1/p' | sort -u | paste -sd';' - || true)
+    [ -n "${HIP_ARCHS}" ] || die "no AMD GPU reported by rocminfo (set HIP_ARCHS, e.g. gfx1100 or gfx1201)"
 fi
 
 python3 - <<'PY' || die "the ONNX Runtime build needs python3 with numpy and packaging (pip install numpy packaging)"
