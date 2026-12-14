@@ -19,9 +19,12 @@
 #   JOBS         default: nproc
 #
 # Prerequisites (Manjaro/Arch):
-#   rocm-hip-sdk python-numpy python-packaging cmake ninja git
+#   rocm-hip-sdk python-numpy python-packaging cmake ninja git pkgconf
 #   plus the usual JUCE deps: alsa-lib jack freetype2 fontconfig libx11 mesa
-#   (OrcaSlicer/PrusaSlicer style systems usually have all of them already.)
+#   curl webkit2gtk-4.1 gtk3. The script does not install packages; if one is
+#   missing it prints the pacman/apt command to install the set and exits.
+#
+# The GPU architecture is detected with rocminfo (override with HIP_ARCHS).
 
 set -euo pipefail
 
@@ -53,9 +56,62 @@ for arg in "$@"; do
     esac
 done
 
+# --- 0. prerequisites -------------------------------------------------------
+need_ort=1
+if [ -f "${ORT_PREFIX}/include/onnxruntime_cxx_api.h" ] && \
+   [ -f "${ORT_PREFIX}/lib/libonnxruntime_providers_rocm.so" ]; then
+    need_ort=0
+fi
+
+missing=()
+command -v git >/dev/null 2>&1 || missing+=("git")
+command -v "${CMAKE_BIN}" >/dev/null 2>&1 || missing+=("cmake (>= 3.22)")
+command -v pkg-config >/dev/null 2>&1 || missing+=("pkg-config / pkgconf")
+command -v c++ >/dev/null 2>&1 || missing+=("a C++17 compiler (g++)")
+[ -d "${ROCM_HOME:-/opt/rocm}" ] || missing+=("ROCm (rocm-hip-sdk in ${ROCM_HOME:-/opt/rocm})")
+if command -v pkg-config >/dev/null 2>&1; then
+    # What JUCE's Linux CMake configuration looks up.
+    for module in alsa freetype2 fontconfig egl gl libcurl glesv2 gtk+-x11-3.0 jack; do
+        pkg-config --exists "${module}" || missing+=("pkg-config module: ${module}")
+    done
+    if ! pkg-config --exists webkit2gtk-4.1 && ! pkg-config --exists webkit2gtk-4.0; then
+        missing+=("pkg-config module: webkit2gtk-4.1 (or 4.0)")
+    fi
+fi
+if [ "${need_ort}" = "1" ]; then
+    python3 -c "import numpy, packaging" >/dev/null 2>&1 || \
+        missing+=("python3 with numpy and packaging (for the ONNX Runtime build)")
+fi
+
+if [ "${#missing[@]}" -gt 0 ]; then
+    echo "error: missing build prerequisites:" >&2
+    printf '  - %s\n' "${missing[@]}" >&2
+    cat >&2 <<'EOF'
+
+Manjaro/Arch:
+  sudo pacman -S --needed base-devel cmake ninja git pkgconf rocm-hip-sdk \
+      python-numpy python-packaging alsa-lib jack freetype2 fontconfig mesa curl \
+      webkit2gtk-4.1 gtk3
+
+Debian/Ubuntu:
+  sudo apt install build-essential cmake ninja-build git pkg-config rocm-hip-sdk \
+      python3-numpy python3-packaging libasound2-dev libjack-jackd2-dev \
+      libfreetype-dev libfontconfig1-dev libx11-dev libgl1-mesa-dev libegl-dev \
+      libgles2-mesa-dev libcurl4-openssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev
+EOF
+    exit 1
+fi
+
+if [ "${need_ort}" = "1" ]; then
+    free_kb=$(df -Pk "$(dirname "${ORT_PREFIX}")" 2>/dev/null | awk 'NR==2 {print $4}')
+    if [ -n "${free_kb}" ] && [ "${free_kb}" -lt 15728640 ]; then
+        echo "warning: less than 15 GB free on the filesystem of ${ORT_PREFIX};" >&2
+        echo "         the ONNX Runtime build needs roughly that much." >&2
+    fi
+fi
+
 # --- 1. ONNX Runtime with the ROCm provider --------------------------------
-if [ ! -f "${ORT_PREFIX}/include/onnxruntime_cxx_api.h" ] || \
-   [ ! -f "${ORT_PREFIX}/lib/libonnxruntime_providers_rocm.so" ]; then
+if [ "${need_ort}" = "1" ]; then
     echo "==> ONNX Runtime (ROCm) not installed yet, building it first"
     PREFIX="${ORT_PREFIX}" JOBS="${JOBS}" "${script_dir}/build-onnxruntime-rocm.sh"
 else
