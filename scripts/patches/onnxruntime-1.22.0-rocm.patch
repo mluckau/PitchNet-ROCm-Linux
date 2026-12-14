@@ -1,3 +1,48 @@
+diff --git a/cmake/CMakeLists.txt b/cmake/CMakeLists.txt
+index 5e68990..bae9e7e 100644
+--- a/cmake/CMakeLists.txt
++++ b/cmake/CMakeLists.txt
+@@ -306,7 +306,10 @@ if (onnxruntime_USE_ROCM)
+   if (EXISTS "${onnxruntime_ROCM_HOME}/.info/version")
+     message("\n***** ROCm version from ${onnxruntime_ROCM_HOME}/.info/version ****\n")
+     file(READ "${onnxruntime_ROCM_HOME}/.info/version" ROCM_VERSION_DEV_RAW)
+-    string(REGEX MATCH "^([0-9]+)\.([0-9]+)\.([0-9]+)-.*$" ROCM_VERSION_MATCH ${ROCM_VERSION_DEV_RAW})
++    # ROCm 7.x writes a plain "7.2.4\n" into .info/version; older releases
++    # appended a build hash. Strip the newline and accept both spellings.
++    string(STRIP "${ROCM_VERSION_DEV_RAW}" ROCM_VERSION_DEV_RAW)
++    string(REGEX MATCH "^([0-9]+)\.([0-9]+)\.([0-9]+)(-.*)?$" ROCM_VERSION_MATCH "${ROCM_VERSION_DEV_RAW}")
+   elseif (EXISTS "${onnxruntime_ROCM_HOME}/include/rocm_version.h")
+     message("\n***** ROCm version from ${onnxruntime_ROCM_HOME}/include/rocm_version.h ****\n")
+     file(READ "${onnxruntime_ROCM_HOME}/include/rocm_version.h" ROCM_VERSION_H_RAW)
+diff --git a/onnxruntime/core/optimizer/transpose_optimization/optimizer_api.h b/onnxruntime/core/optimizer/transpose_optimization/optimizer_api.h
+index e4d59ea..8d571d6 100644
+--- a/onnxruntime/core/optimizer/transpose_optimization/optimizer_api.h
++++ b/onnxruntime/core/optimizer/transpose_optimization/optimizer_api.h
+@@ -3,6 +3,7 @@
+ 
+ #pragma once
+ 
++#include <cstdint>
+ #include <functional>
+ #include <memory>
+ #include <optional>
+diff --git a/onnxruntime/core/providers/rocm/cu_inc/common.cuh b/onnxruntime/core/providers/rocm/cu_inc/common.cuh
+index b8fe875..9c9f1a4 100644
+--- a/onnxruntime/core/providers/rocm/cu_inc/common.cuh
++++ b/onnxruntime/core/providers/rocm/cu_inc/common.cuh
+@@ -577,7 +577,11 @@ struct alignas(sizeof(T) * vec_size) aligned_vector {
+ #define HIP_KERNEL_ASSERT(...) assert(__VA_ARGS__)
+ 
+ // WARP related definitions and functions
+-constexpr int GPU_WARP_SIZE = warpSize;
++// warpSize is no longer a constant expression with newer clang/ROCm
++// ("reference to __host__ variable 'GPU_WARP_SIZE' in __device__
++// function"). AMD wavefronts are 64 lanes wide for HIP's default
++// compilation mode.
++constexpr int GPU_WARP_SIZE = 64;
+ inline int GPU_WARP_SIZE_HOST = warpSizeDynamic();
+ 
+ template <typename T>
 diff --git a/onnxruntime/core/providers/rocm/nn/conv.cc b/onnxruntime/core/providers/rocm/nn/conv.cc
 index f998856..e704690 100644
 --- a/onnxruntime/core/providers/rocm/nn/conv.cc

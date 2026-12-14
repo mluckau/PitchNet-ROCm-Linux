@@ -116,8 +116,23 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
 
+### ROCm / AMD GPU on Linux (this fork)
+
+This fork adds a ROCm/HIP execution provider so the AI Resynthesis vocoder can
+run on an AMD Radeon GPU on Linux:
+
+```bash
+scripts/build-rocm.sh                 # builds ONNX Runtime (ROCm) + PitchNet
+scripts/build-rocm.sh --install-vst3  # optional: install VST3 + models for ~
+scripts/rocm-check.sh                 # verify the GPU really runs the model
+```
+
+See [docs/rocm-linux.md](docs/rocm-linux.md) for prerequisites, what runs on
+the GPU, measured performance, the ONNX Runtime patches and troubleshooting.
+
 ### Optional flags
 
+- `-DUSE_ROCM=ON` ROCm execution provider (Linux/AMD; needs `third_party/onnxruntime-rocm`, see above)
 - `-DUSE_DIRECTML=ON` DirectML execution provider (Windows; on by default there)
 - `-DUSE_CUDA=ON` CUDA execution provider (Linux; uses ONNX Runtime 1.31.0 for CUDA 13)
 - `-DUSE_ASIO=ON` ASIO support (Windows)

@@ -1,0 +1,50 @@
+name: ROCm patch check
+
+on:
+  push:
+    paths:
+      - "scripts/**"
+      - "tools/rocm-check/**"
+      - "docs/rocm-linux.md"
+      - ".github/workflows/rocm-patch-check.yml"
+  pull_request:
+    paths:
+      - "scripts/**"
+      - "tools/rocm-check/**"
+      - "docs/rocm-linux.md"
+      - ".github/workflows/rocm-patch-check.yml"
+  workflow_dispatch:
+
+jobs:
+  patch-and-scripts:
+    name: ROCm patch applies / scripts are valid
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Shell syntax check
+        run: |
+          for s in scripts/*.sh; do
+            bash -n "$s"
+            echo "ok: $s"
+          done
+
+      - name: Apply ROCm patch to pristine ONNX Runtime v1.22.0
+        run: |
+          git clone --depth 1 --branch v1.22.0 --filter=blob:none --no-checkout \
+            https://github.com/microsoft/onnxruntime.git ort
+          cd ort
+          git sparse-checkout init --cone
+          git sparse-checkout set \
+            cmake \
+            include/onnxruntime/core/session \
+            onnxruntime/core/optimizer/transpose_optimization \
+            onnxruntime/core/providers/rocm
+          git checkout
+          git apply --check "${GITHUB_WORKSPACE}/scripts/patches/onnxruntime-1.22.0-rocm.patch"
+          echo "patch applies cleanly"
+          # Compile-check the verification tool against these headers.
+          g++ -std=c++17 -fsyntax-only \
+            -I include/onnxruntime/core/session \
+            "${GITHUB_WORKSPACE}/tools/rocm-check/rocm-check.cpp"
+          echo "rocm-check compiles"
