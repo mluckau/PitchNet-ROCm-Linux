@@ -201,6 +201,21 @@ GAMEDetector::createSessionOptions(GPUProvider provider, int deviceId)
     }
     else
 #endif
+#ifdef USE_ROCM
+        if (provider == GPUProvider::ROCM)
+    {
+        try
+        {
+            OrtROCMProviderOptions rocmOptions{};
+            rocmOptions.device_id = deviceId;
+            options.AppendExecutionProvider_ROCM(rocmOptions);
+        }
+        catch (const Ort::Exception &)
+        {
+        }
+    }
+    else
+#endif
         if (provider == GPUProvider::CoreML)
     {
         try

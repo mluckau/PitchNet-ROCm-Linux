@@ -1282,6 +1282,25 @@ Ort::SessionOptions Vocoder::createSessionOptions()
   }
   else
 #endif
+#ifdef USE_ROCM
+      if (executionDevice == "ROCM")
+  {
+    try
+    {
+      OrtROCMProviderOptions rocmOptions{};
+      rocmOptions.device_id = executionDeviceId;
+      sessionOptions.AppendExecutionProvider_ROCM(rocmOptions);
+      log("ROCm execution provider added (device " +
+          std::to_string(executionDeviceId) + ")");
+    }
+    catch (const Ort::Exception &e)
+    {
+      log("Failed to add ROCm provider: " + std::string(e.what()));
+      log("Falling back to CPU");
+    }
+  }
+  else
+#endif
 #ifdef USE_DIRECTML
       if (executionDevice == "DirectML")
   {

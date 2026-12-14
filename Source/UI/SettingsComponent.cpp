@@ -570,6 +570,10 @@ void SettingsComponent::comboBoxChanged(juce::ComboBox *comboBox)
     {
       infoLabel.setText(TR("settings.cuda_desc"), juce::dontSendNotification);
     }
+    else if (currentDevice == "ROCM")
+    {
+      infoLabel.setText(TR("settings.rocm_desc"), juce::dontSendNotification);
+    }
     else if (currentDevice == "DirectML")
     {
       infoLabel.setText(TR("settings.directml_desc"),
@@ -648,7 +652,8 @@ void SettingsComponent::comboBoxChanged(juce::ComboBox *comboBox)
 
 bool SettingsComponent::shouldShowGpuDeviceList() const
 {
-  return currentDevice == "CUDA" || currentDevice == "DirectML";
+  return currentDevice == "CUDA" || currentDevice == "DirectML" ||
+         currentDevice == "ROCM";
 }
 
 void SettingsComponent::setActiveTab(SettingsTab tab)
@@ -829,7 +834,7 @@ juce::StringArray SettingsComponent::getAvailableDevices()
 
     // Check which providers are available
     bool hasCuda = false, hasDml = false, hasCoreML = false,
-         hasTensorRT = false;
+         hasTensorRT = false, hasRocm = false;
 
     for (const auto &provider : availableProviders)
     {
@@ -843,6 +848,8 @@ juce::StringArray SettingsComponent::getAvailableDevices()
         hasCoreML = true;
       else if (providerStr == "TensorrtExecutionProvider")
         hasTensorRT = true;
+      else if (providerStr == "ROCMExecutionProvider")
+        hasRocm = true;
     }
 
     // Add available GPU providers based on compile-time flags
@@ -855,6 +862,11 @@ juce::StringArray SettingsComponent::getAvailableDevices()
     )
     {
       devices.add("DirectML");
+    }
+#elif defined(USE_ROCM)
+    if (hasRocm)
+    {
+      devices.add("ROCM");
     }
 #elif defined(USE_CUDA)
     if (hasCuda)
@@ -928,8 +940,9 @@ void SettingsComponent::loadSettings()
   }
 
   // Update GPU device ID and visibility
-  bool showGpuDeviceList =
-      (currentDevice == "CUDA" || currentDevice == "DirectML");
+  bool showGpuDeviceList = (currentDevice == "CUDA" ||
+                            currentDevice == "DirectML" ||
+                            currentDevice == "ROCM");
   if (showGpuDeviceList)
   {
     // Update GPU device list for the loaded device type
@@ -1393,6 +1406,8 @@ void SettingsComponent::refreshLocalisedText()
     infoLabel.setText(TR("settings.cpu_desc"), juce::dontSendNotification);
   else if (currentDevice == "CUDA")
     infoLabel.setText(TR("settings.cuda_desc"), juce::dontSendNotification);
+  else if (currentDevice == "ROCM")
+    infoLabel.setText(TR("settings.rocm_desc"), juce::dontSendNotification);
   else if (currentDevice == "DirectML")
     infoLabel.setText(TR("settings.directml_desc"), juce::dontSendNotification);
   else if (currentDevice == "CoreML")

@@ -6,5 +6,6 @@ enum class GPUProvider
     CPU = 0,
     CUDA,     // NVIDIA GPU
     DirectML, // Windows DirectX 12 (AMD/Intel/NVIDIA)
-    CoreML    // Apple Neural Engine / GPU (macOS/iOS)
+    CoreML,   // Apple Neural Engine / GPU (macOS/iOS)
+    ROCM      // AMD GPU via ROCm/HIP (Linux)
 };

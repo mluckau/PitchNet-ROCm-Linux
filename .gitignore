@@ -1,7 +1,13 @@
 # Build directories
 build/
+build-rocm/
 cmake-build-*/
 dist/
+
+# Locally built ONNX Runtime with the ROCm execution provider
+# (see docs/rocm-linux.md and scripts/build-onnxruntime-rocm.sh)
+third_party/onnxruntime-rocm/
+third_party/onnxruntime-rocm-src/
 
 # JUCE is now a git submodule in third_party/
 

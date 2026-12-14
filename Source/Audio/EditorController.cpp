@@ -238,6 +238,8 @@ GPUProvider EditorController::getProviderFromDevice(
 {
   if (deviceName == "CUDA")
     return GPUProvider::CUDA;
+  if (deviceName == "ROCM")
+    return GPUProvider::ROCM;
   if (deviceName == "DirectML")
     return GPUProvider::DirectML;
   if (deviceName == "CoreML")

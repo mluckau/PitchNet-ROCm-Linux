@@ -334,6 +334,7 @@
   "settings.mono": "Mono",
   "settings.output_channels": "Channels:",
   "settings.pitch_detector": "Pitch Detector:",
+  "settings.rocm_desc": "ROCm: Uses an AMD GPU through HIP/ROCm.\nFastest option if you have a supported Radeon GPU on Linux.",
   "settings.sample_rate": "Sample Rate:",
   "settings.stereo": "Stereo",
   "settings.system_default": "System Default",

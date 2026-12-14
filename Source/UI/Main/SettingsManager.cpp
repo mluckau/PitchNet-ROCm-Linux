@@ -30,6 +30,9 @@ juce::String SettingsManager::getDefaultDevice()
 #if defined(_WIN32) && defined(USE_DIRECTML)
     if (GpuDeviceList::hasGpuInference())
       return "DirectML";
+#elif JUCE_LINUX && defined(USE_ROCM)
+    if (GpuDeviceList::hasGpuInference())
+      return "ROCM";
 #elif JUCE_LINUX && defined(USE_CUDA)
     if (GpuDeviceList::hasGpuInference())
       return "CUDA";

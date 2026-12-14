@@ -143,6 +143,8 @@ private:
   juce::String executionDevice = "DirectML";
 #elif defined(USE_CUDA)
   juce::String executionDevice = "CUDA";
+#elif defined(USE_ROCM)
+  juce::String executionDevice = "ROCM";
 #else
   juce::String executionDevice = "CPU";
 #endif

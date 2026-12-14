@@ -199,6 +199,65 @@ juce::StringArray enumerateDirectMLDevices()
   return names;
 }
 
+// AMD GPUs are enumerated through the HIP runtime's flat C API. It is opened
+// lazily by name so the build does not need the HIP headers or an import
+// library, the same way the CUDA path above talks to the CUDA runtime.
+juce::StringArray enumerateRocmDevices()
+{
+  juce::StringArray names;
+
+#if defined(USE_ROCM)
+  juce::DynamicLibrary hip;
+  const char *hipLibraryNames[] = {"libamdhip64.so.7", // ROCm 7.x
+                                   "libamdhip64.so.6", // ROCm 6.x
+                                   "libamdhip64.so"};
+
+  for (const char *libraryName : hipLibraryNames)
+    if (hip.open(libraryName))
+      break;
+
+  if (hip.getNativeHandle() != nullptr)
+  {
+    using GetDeviceCountFunc = int (*)(int *);
+    using GetDeviceNameFunc = int (*)(char *, int, int);
+
+    const auto hipGetDeviceCount = reinterpret_cast<GetDeviceCountFunc>(
+        hip.getFunction("hipGetDeviceCount"));
+    const auto hipDeviceGetName = reinterpret_cast<GetDeviceNameFunc>(
+        hip.getFunction("hipDeviceGetName"));
+
+    int deviceCount = 0;
+    if (hipGetDeviceCount != nullptr && hipGetDeviceCount(&deviceCount) == 0 &&
+        deviceCount > 0)
+    {
+      for (int deviceId = 0; deviceId < deviceCount; ++deviceId)
+      {
+        juce::String deviceName = "GPU " + juce::String(deviceId);
+
+        if (hipDeviceGetName != nullptr)
+        {
+          // hipDeviceGetName takes the buffer length in bytes.
+          char nameBuffer[256];
+          memset(nameBuffer, 0, sizeof(nameBuffer));
+
+          if (hipDeviceGetName(nameBuffer, static_cast<int>(sizeof(nameBuffer)),
+                               deviceId) == 0 &&
+              nameBuffer[0] != '\0')
+            deviceName = juce::String(nameBuffer);
+        }
+
+        names.add(deviceName + " (ROCm)");
+      }
+    }
+  }
+#endif
+
+  if (names.isEmpty())
+    names.add("GPU 0 (ROCm)");
+
+  return names;
+}
+
 #endif // HAVE_ONNXRUNTIME
 
 juce::StringArray enumerateDevices(const juce::String &providerName)
@@ -212,6 +271,9 @@ juce::StringArray enumerateDevices(const juce::String &providerName)
 
   if (providerName == "DirectML")
     return enumerateDirectMLDevices();
+
+  if (providerName == "ROCM")
+    return enumerateRocmDevices();
 
   // CPU, and providers that pick their own device (CoreML, TensorRT): nothing
   // for the user to choose between.
@@ -316,6 +378,47 @@ bool hasGpuInference()
     catch (const std::exception &e)
     {
       juce::Logger::writeToLog(juce::String("CUDA availability check failed: ") +
+                               e.what());
+      return false;
+    }
+  }();
+  return available;
+#elif JUCE_LINUX && defined(USE_ROCM) && defined(HAVE_ONNXRUNTIME)
+  // Same idea as the CUDA probe below: the provider being compiled in does not
+  // mean there is a usable HIP device, and a broken ROCm install only shows up
+  // when the provider is actually loaded.
+  static const bool available = [] {
+    try
+    {
+      bool hasRocmProvider = false;
+      for (const auto &provider : Ort::GetAvailableProviders())
+        hasRocmProvider |= provider == "ROCMExecutionProvider";
+      if (!hasRocmProvider)
+        return false;
+
+      juce::DynamicLibrary hip;
+      if (!hip.open("libamdhip64.so.7") && !hip.open("libamdhip64.so.6") &&
+          !hip.open("libamdhip64.so"))
+        return false;
+
+      using GetDeviceCount = int (*)(int *);
+      const auto hipGetDeviceCount = reinterpret_cast<GetDeviceCount>(
+          hip.getFunction("hipGetDeviceCount"));
+      int deviceCount = 0;
+      if (hipGetDeviceCount == nullptr ||
+          hipGetDeviceCount(&deviceCount) != 0 || deviceCount < 1)
+        return false;
+
+      // Loading the provider also checks its ROCm shared dependencies.
+      Ort::SessionOptions options;
+      OrtROCMProviderOptions rocmOptions{};
+      rocmOptions.device_id = 0;
+      options.AppendExecutionProvider_ROCM(rocmOptions);
+      return true;
+    }
+    catch (const std::exception &e)
+    {
+      juce::Logger::writeToLog(juce::String("ROCm availability check failed: ") +
                                e.what());
       return false;
     }

@@ -98,6 +98,21 @@ bool RMVPEPitchDetector::loadModel(const juce::File &modelPath,
     }
     else
 #endif
+#ifdef USE_ROCM
+        if (provider == GPUProvider::ROCM)
+    {
+      try
+      {
+        OrtROCMProviderOptions rocmOptions{};
+        rocmOptions.device_id = deviceId;
+        sessionOptions.AppendExecutionProvider_ROCM(rocmOptions);
+      }
+      catch (const Ort::Exception &e)
+      {
+      }
+    }
+    else
+#endif
         if (provider == GPUProvider::CoreML)
     {
       try

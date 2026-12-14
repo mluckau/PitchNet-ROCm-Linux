@@ -45,6 +45,7 @@ endif()
 
 option(USE_GPU "Enable GPU acceleration for ONNX Runtime (not supported on macOS)" OFF)
 option(USE_CUDA "Enable CUDA execution provider" OFF)
+option(USE_ROCM "Enable ROCm (HIP) execution provider for AMD GPUs (Linux)" OFF)
 option(USE_DIRECTML "Enable DirectML execution provider (Windows only)" ${PITCHNET_DEFAULT_USE_DIRECTML})
 option(USE_BUNDLED_CUDA_RUNTIME "Bundle minimal CUDA runtime DLLs (Windows only)" OFF)
 option(USE_BUNDLED_DIRECTML_RUNTIME "Bundle DirectML runtime DLL (Windows only)" OFF)
@@ -59,6 +60,34 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND USE_CUDA)
 else()
     set(ONNXRUNTIME_VERSION "1.19.2" CACHE STRING "ONNX Runtime version" FORCE)
 endif()
+# ROCm builds need an ONNX Runtime compiled with the ROCm execution provider.
+# No public NuGet package provides one, so USE_ROCM always works against a
+# local build (scripts/build-onnxruntime-rocm.sh installs it below
+# third_party/onnxruntime-rocm by default).
+if(USE_ROCM AND USE_CUDA)
+    message(FATAL_ERROR "USE_ROCM and USE_CUDA cannot be enabled at the same time.")
+endif()
+if(USE_ROCM AND USE_DIRECTML)
+    message(FATAL_ERROR "USE_ROCM and USE_DIRECTML cannot be enabled at the same time.")
+endif()
+if(USE_ROCM)
+    set(USE_GPU ON)
+    message(STATUS "USE_ROCM=ON -> enabling USE_GPU automatically")
+
+    if(NOT ONNXRUNTIME_ROOT)
+        set(ONNXRUNTIME_ROOT
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime-rocm"
+            CACHE PATH "ONNX Runtime build with the ROCm execution provider")
+    endif()
+    if(NOT EXISTS "${ONNXRUNTIME_ROOT}/include/onnxruntime_cxx_api.h")
+        message(FATAL_ERROR
+            "USE_ROCM needs an ONNX Runtime built with the ROCm execution "
+            "provider, but ${ONNXRUNTIME_ROOT} does not look like one.\n"
+            "Build it with scripts/build-onnxruntime-rocm.sh first, or point "
+            "-DONNXRUNTIME_ROOT=<prefix> at an existing ROCm build.")
+    endif()
+endif()
+
 set(GAME_MODELS_VERSION "v1.0.3" CACHE STRING "GAME release tag used to download model assets")
 set(GAME_MODELS_URL "" CACHE STRING "Optional URL to download GAME model zip")
 
@@ -135,7 +164,9 @@ if(WIN32 AND USE_DIRECTML)
 else()
     set(ONNXRUNTIME_CACHE_HEADER "${ONNXRUNTIME_CACHE_DIR}/include/onnxruntime_cxx_api.h")
 endif()
-if(EXISTS "${ONNXRUNTIME_CACHE_HEADER}")
+if(USE_ROCM)
+    message(STATUS "ONNX Runtime: using prebuilt ROCm build at ${ONNXRUNTIME_ROOT}")
+elseif(EXISTS "${ONNXRUNTIME_CACHE_HEADER}")
     message(STATUS "ONNX Runtime already downloaded, skipping download")
     set(ONNXRUNTIME_ROOT ${ONNXRUNTIME_CACHE_DIR})
 else()
@@ -561,6 +592,25 @@ if(ONNXRUNTIME_FOUND)
     if(USE_CUDA)
         target_compile_definitions(pitchnet_core PUBLIC USE_CUDA=1)
         message(STATUS "CUDA execution provider: ENABLED")
+    endif()
+
+    # Enable ROCm if requested
+    if(USE_ROCM)
+        target_compile_definitions(pitchnet_core PUBLIC USE_ROCM=1)
+        message(STATUS "ROCm execution provider: ENABLED")
+
+        if(UNIX AND NOT APPLE)
+            # The ROCm ONNX Runtime normally lives outside the system library
+            # path; bake its directory into the app and the VST3 so no
+            # LD_LIBRARY_PATH is needed to start them.
+            get_filename_component(ONNXRUNTIME_LIB_DIR "${ONNXRUNTIME_LIBRARY}" DIRECTORY)
+            foreach(_pn_rocm_target PitchNet PitchNetPlugin_VST3)
+                if(TARGET ${_pn_rocm_target})
+                    target_link_options(${_pn_rocm_target} PRIVATE
+                        "-Wl,-rpath,${ONNXRUNTIME_LIB_DIR}")
+                endif()
+            endforeach()
+        endif()
     endif()
 
     # Enable DirectML if requested (Windows only)
