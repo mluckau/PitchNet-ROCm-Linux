@@ -5,6 +5,48 @@
 
 ![PitchNet editor screenshot](docs/manual/images/main-window.jpg)
 
+## What this fork adds: ROCm / AMD GPU support on Linux
+
+This fork (`mluckau/PitchNet`, forked from
+[SessionLoops/PitchNet](https://github.com/SessionLoops/PitchNet)) runs the AI
+Resynthesis vocoder on an AMD Radeon GPU through **ROCm/HIP** instead of the
+CPU. Upstream PitchNet only accelerates inference through CUDA (Linux),
+DirectML (Windows) or CoreML (macOS).
+
+* **ROCm execution provider** wired into PitchNet (device picker, default
+  device, CPU fallback when the provider is unavailable).
+* **Built ONNX Runtime 1.22.0 with the ROCm provider** - the last release that
+  has it, built locally by `scripts/build-onnxruntime-rocm.sh` (the Arch
+  `onnxruntime-rocm` package is MIGraphX-only and crashes on RDNA4).
+* **Fast convolution paths in the ROCm provider**: im2col + hipBLAS GEMM for
+  1D fp32 Conv and ConvTranspose, because MIOpen on RDNA is slow for
+  everything except undilated 3x3. Measured on a Radeon RX 9070 XT
+  (ROCm 7.2.4): the vocoder is **4-8x faster than a Ryzen 9 5900X CPU**
+  (512 frames: 155 ms vs 637 ms; 4096 frames: 742 ms vs 5778 ms) with a max
+  deviation from the CPU output of ~3e-6.
+* **GAME note segmentation and the pitch detectors stay on the CPU** when the
+  device is ROCm: the GPU result was numerically wrong there and it was not
+  faster anyway. Only the vocoder runs on the GPU.
+* Defaults: device **ROCm**, engine **AI Resynthesis**; settings and the VST3
+  installer are included.
+* `scripts/build-rocm.sh` builds everything in one go,
+  `scripts/rocm-check.sh` verifies the GPU provider against the CPU, and
+  [`docs/rocm-linux.md`](docs/rocm-linux.md) covers prerequisites, what runs
+  where, performance and troubleshooting.
+
+Quick start (Manjaro/Arch: `rocm-hip-sdk python-numpy python-packaging cmake
+ninja git alsa-lib jack freetype2 fontconfig libx11 mesa`):
+
+```bash
+scripts/build-rocm.sh                 # builds ONNX Runtime (ROCm) + PitchNet
+scripts/build-rocm.sh --install-vst3  # optional: install VST3 + models + fonts
+scripts/rocm-check.sh                 # verify the GPU really runs the model
+```
+
+The rest of this README is the upstream documentation. The ROCm changes are
+the most recent commits on `master` on top of upstream; upstream updates are
+merged with `git fetch upstream && git rebase upstream/master`.
+
 ## Origin, attribution, and license
 
 PitchNet is a modified derivative of [HachiTune](https://github.com/KCKT0112/HachiTune), an open-source project developed by the HachiTune contributors. It includes substantial code derived from HachiTune, along with subsequent changes by Session Loops and other contributors. This repository does not claim sole authorship of the derived work.
@@ -118,17 +160,10 @@ cmake --build build --config Release
 
 ### ROCm / AMD GPU on Linux (this fork)
 
-This fork adds a ROCm/HIP execution provider so the AI Resynthesis vocoder can
-run on an AMD Radeon GPU on Linux:
-
-```bash
-scripts/build-rocm.sh                 # builds ONNX Runtime (ROCm) + PitchNet
-scripts/build-rocm.sh --install-vst3  # optional: install VST3 + models for ~
-scripts/rocm-check.sh                 # verify the GPU really runs the model
-```
-
-See [docs/rocm-linux.md](docs/rocm-linux.md) for prerequisites, what runs on
-the GPU, measured performance, the ONNX Runtime patches and troubleshooting.
+See [What this fork adds](#what-this-fork-adds-rocm--amd-gpu-support-on-linux)
+at the top and [docs/rocm-linux.md](docs/rocm-linux.md). Build with
+`scripts/build-rocm.sh` (or the manual steps above with `-DUSE_ROCM=ON`,
+after building ONNX Runtime via `scripts/build-onnxruntime-rocm.sh`).
 
 ### Optional flags
 
